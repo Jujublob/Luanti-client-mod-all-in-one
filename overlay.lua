@@ -5,6 +5,12 @@
 local storage = aio.storage
 local lang = aio.lang
 
+local CHANNEL = "aio_build"
+local build_channel = nil
+if core.mod_channel_join then
+	build_channel = core.mod_channel_join(CHANNEL)
+end
+
 local ov = {
 	pos1 = nil,
 	pos2 = nil,
@@ -162,6 +168,10 @@ function overlay.load(name, origin)
 		total = #bp.nodes,
 		wp_ids = {},
 		last_count = -1,
+		auto = false,
+		attempts = {},
+		blocked = {},
+		idle_msg_shown = false,
 	}
 	local lp = get_localplayer()
 	if lp then
@@ -243,6 +253,54 @@ local function refresh_waypoints(a, missing)
 	})
 end
 
+local function channel_writable()
+	return build_channel ~= nil
+		and build_channel.is_writeable ~= nil
+		and build_channel:is_writeable()
+end
+
+-- Mode auto : demande au mod serveur compagnon de poser le bloc manquant le plus
+-- proche, un par tick. Le serveur vérifie l'inventaire réel du joueur.
+local function auto_step(a, missing)
+	if not a.auto or #missing == 0 or not channel_writable() then
+		return
+	end
+	local lp = get_localplayer()
+	local lp_pos = lp and lp:get_pos() or a.origin
+	local best, best_d, best_key, best_name
+	for _, i in ipairs(missing) do
+		local nd = a.nodes[i]
+		local key = nd.x .. "," .. nd.y .. "," .. nd.z
+		if not a.blocked[nd.n] and (a.attempts[key] or 0) < 3 then
+			local p = {
+				x = a.origin.x + nd.x, y = a.origin.y + nd.y, z = a.origin.z + nd.z,
+			}
+			local d = (p.x - lp_pos.x) ^ 2 + (p.y - lp_pos.y) ^ 2 + (p.z - lp_pos.z) ^ 2
+			if not best_d or d < best_d then
+				best_d, best, best_key, best_name = d, i, key, nd.n
+			end
+		end
+	end
+	if not best then
+		if not a.idle_msg_shown then
+			a.idle_msg_shown = true
+			local names = {}
+			for n in pairs(a.blocked) do
+				names[#names + 1] = n
+			end
+			core.display_chat_message("[calque] Auto en pause, bloc(s) absent(s) de "
+				.. "l'inventaire ou inaccessibles : " .. table.concat(names, ", "))
+		end
+		return
+	end
+	a.attempts[best_key] = (a.attempts[best_key] or 0) + 1
+	local nd = a.nodes[best]
+	local p = {
+		x = a.origin.x + nd.x, y = a.origin.y + nd.y, z = a.origin.z + nd.z,
+	}
+	build_channel:send_all("build " .. p.x .. " " .. p.y .. " " .. p.z .. " " .. nd.n)
+end
+
 local function tick(dtime)
 	local a = ov.active
 	if not a then
@@ -276,8 +334,9 @@ local function tick(dtime)
 		return
 	end
 	a.stat_text = string.format(
-		"Calque '%s' : %d/%d | reste %d | prochain : %s",
-		a.name, placed, a.total, #missing, next_name or "?")
+		"Calque '%s'%s : %d/%d | reste %d | prochain : %s",
+		a.name, a.auto and " AUTO" or "", placed, a.total, #missing, next_name or "?")
+	auto_step(a, missing)
 	if #missing ~= a.last_count or ov.wp_timer > 3 then
 		a.last_count = #missing
 		ov.wp_timer = 0
@@ -293,8 +352,28 @@ end
 
 core.register_globalstep(tick)
 
+-- Réponses du mod serveur compagnon (sender == "" = serveur)
+core.register_on_modchannel_message(function(chan, sender, msg)
+	if chan ~= CHANNEL or sender ~= "" or ov.active == nil then
+		return
+	end
+	local op, x, y, z, status, name =
+		msg:match("^(%S+) (-?%d+) (-?%d+) (-?%d+) (%S+) (.*)$")
+	if op ~= "reply" or not status then
+		return
+	end
+	local a = ov.active
+	if status == "no_item" and name ~= "" then
+		a.blocked[name] = true
+		core.display_chat_message("[calque] Bloc absent de l'inventaire : " .. name)
+	elseif status == "protected" then
+		a.blocked[name] = true
+		core.display_chat_message("[calque] Zone protégée, bloc ignoré : " .. name)
+	end
+end)
+
 core.register_chatcommand("calque", {
-	params = "pos1 | pos2 | save <nom> | load <nom> | ici | list | info | off | del <nom>",
+	params = "pos1 | pos2 | save <nom> | load <nom> | ici | auto | list | info | off | del <nom>",
 	description = "Calque de construction : enregistrer/reconstruire une construction",
 	func = function(param)
 		param = aio.trim(param)
@@ -305,6 +384,7 @@ core.register_chatcommand("calque", {
 		if cmd == "" or cmd == "help" then
 			msg = "Calque : /calque pos1 | pos2 (coin vise) ; /calque save <nom> ; "
 				.. "/calque load <nom> (origine = bloc vise) ; /calque ici (origine = toi) ; "
+				.. "/calque auto (construction auto, necessite all_in_one_server cote serveur) ; "
 				.. "/calque list | info | off | del <nom>"
 		elseif cmd == "pos1" then
 			ov.pos1 = pointed_pos()
@@ -337,6 +417,16 @@ core.register_chatcommand("calque", {
 				end
 			else
 				msg = "Aucun calque actif."
+			end
+		elseif cmd == "auto" then
+			if ov.active then
+				ov.active.auto = not ov.active.auto
+				ov.active.idle_msg_shown = false
+				msg = ov.active.auto
+					and "Mode AUTO active : le mod serveur compagnon pose les blocs depuis ton inventaire."
+					or "Mode AUTO desactive."
+			else
+				msg = "Aucun calque actif (utilise /calque load d'abord)."
 			end
 		elseif cmd == "list" then
 			local index = bp_index()

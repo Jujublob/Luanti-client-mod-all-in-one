@@ -86,6 +86,30 @@ marquent les **blocs manquants les plus proches** (limite réglable :
 `aio_calque_waypoints = 24`). Un bloc marqué disparaît du calque dès que le bon
 bloc est posé à cet endroit ; quand tout est posé, le calque se retire tout seul.
 
+### Mode AUTO : le calque se reconstruit tout seul (survie)
+
+Nécessite le mod serveur compagnon `all_in_one_server/` (voir plus bas).
+
+- `/calque auto` : active/désactive le mode automatique (le HUD affiche `AUTO`).
+- En mode AUTO, le calque demande au serveur de poser, **un bloc à la fois**, le
+  bloc manquant le plus proche. Le serveur vérifie dans **ton inventaire réel** :
+  si tu possèdes l'objet, il le retire et pose le bloc (avec vérification de
+  protection et de distance ≤ 25 nœuds, max 3 blocs/seconde).
+- Si l'objet est absent de ton inventaire, le serveur le signale et le CSM met
+  ce type de bloc en pause pour la session (les autres continuent) et te dit ce
+  qu'il te manque. Au-delà de 3 essais infructueux sur un même bloc, il passe
+  au suivant.
+- Éteins le mode avec `/calque auto` à tout moment ; le calque manuel reste
+  fonctionnel (tu peux poser les blocs toi-même pendant que l'auto tourne).
+
+### Mod serveur compagnon `all_in_one_server`
+
+À installer **sur le serveur** (dossier `mods/` du monde ou du jeu +
+`load_mod_all_in_one_server = true` dans world.mt / mods.conf). Il n'a besoin
+d'aucun privilège particulier : il utilise les mod channels pour parler au CSM
+et l'inventaire standard du joueur. Sans ce mod, tout le reste du CSM fonctionne
+normalement, seul le mode AUTO est inactif.
+
 Réglages (`minetest.conf`) :
 
 | Setting                 | Défaut  | Rôle                                        |
@@ -95,6 +119,21 @@ Réglages (`minetest.conf`) :
 | `aio_trad_out`          | `false` | traduction automatique des messages sortants|
 | `aio_calque_max`        | `65536` | volume max d'une zone à enregistrer (nœuds) |
 | `aio_calque_waypoints`  | `24`    | nb max de waypoints affichés simultanément  |
+
+## Peut-on brancher une vraie traduction en ligne ? (Termux, etc.)
+
+Non côté client : un CSM tourne dans la VM Lua **sandboxée** de Luanti — pas de
+`os.execute`, pas de sockets, pas d'HTTP, pas de lancement d'application externe
+(Termux ou autre). Il n'existe aucun mécanisme d'IPC entre un CSM et le reste du
+téléphone/PC.
+
+En revanche, il existe une vraie passerelle : **si tu joues sur ton propre
+serveur** (par exemple un serveur Luanti lancé dans Termux), un mod **serveur**
+peut avoir l'API HTTP (`secure.trusted_mods = mon_relay`) et relayer les textes
+vers un service de traduction, puis renvoyer les résultats au CSM via les mod
+channels (le même mécanisme que le mode AUTO du calque). C'est le mod serveur
+décidé ci-dessus qui pose les bases ; un relais de traduction pourrait être
+ajouté dans `all_in_one_server/`.
 
 ## Limites connues
 
